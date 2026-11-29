@@ -10,12 +10,13 @@ import com.csit321G3G4.ByteBusters.Kasalig_bAI.service.CourseService;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.service.CourseService.OfferedCourse;
 
 /**
- * Student self-enrollment (students only; see SecurityConfig). A student always acts for
- * themselves: the student id comes from their login token, never from the request.
+ * Students joining courses (students only; see SecurityConfig). A student always acts for
+ * themselves: the student id comes from their login token, never from the request. Joining is a
+ * request: the teacher approves it before the student is enrolled.
  *
- *   GET    /api/enroll/courses        open courses + the ones I am in, each with "enrolled"
- *   POST   /api/enroll/courses/{id}   enroll myself (the course must be open for self-enrollment)
- *   DELETE /api/enroll/courses/{id}   drop the course
+ *   GET    /api/enroll/courses        open courses + mine, each with status enrolled | pending | declined | none
+ *   POST   /api/enroll/courses/{id}   ask to join (the course must be open to requests)
+ *   DELETE /api/enroll/courses/{id}   drop the course, or cancel my request
  */
 @RestController
 @RequestMapping("/api/enroll")
@@ -31,13 +32,13 @@ public class StudentCourseController {
 
     @PostMapping("/courses/{courseId}")
     @ResponseStatus(HttpStatus.CREATED)
-    public OfferedCourse enroll(@AuthenticationPrincipal Jwt jwt, @PathVariable int courseId) {
-        return courseService.selfEnroll(courseId, Access.id(jwt));
+    public OfferedCourse requestToJoin(@AuthenticationPrincipal Jwt jwt, @PathVariable int courseId) {
+        return courseService.requestToJoin(courseId, Access.id(jwt));
     }
 
     @DeleteMapping("/courses/{courseId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void drop(@AuthenticationPrincipal Jwt jwt, @PathVariable int courseId) {
-        courseService.selfDrop(courseId, Access.id(jwt));
+    public void leave(@AuthenticationPrincipal Jwt jwt, @PathVariable int courseId) {
+        courseService.leave(courseId, Access.id(jwt));
     }
 }

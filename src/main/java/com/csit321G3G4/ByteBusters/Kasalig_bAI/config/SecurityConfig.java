@@ -63,6 +63,8 @@ public class SecurityConfig {
                 .requestMatchers("/api/courses", "/api/courses/**").hasAnyRole("TEACHER", "ADMIN")
                 // Student self-enrollment (StudentCourseController); always for the signed-in student.
                 .requestMatchers("/api/enroll/**").hasRole("STUDENT")
+                // AI gap analysis (AiController); students ask about their own quiz results.
+                .requestMatchers("/api/ai/**").hasRole("STUDENT")
                 .requestMatchers(HttpMethod.PUT, "/api/learning/class/**").hasAnyRole("TEACHER", "ADMIN")
                 .requestMatchers(HttpMethod.DELETE, "/api/learning/class/**").hasAnyRole("TEACHER", "ADMIN")
                 .requestMatchers(HttpMethod.PUT, "/api/learning/school/**").hasRole("ADMIN")

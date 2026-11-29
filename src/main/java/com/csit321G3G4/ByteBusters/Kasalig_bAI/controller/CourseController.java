@@ -14,6 +14,7 @@ import com.csit321G3G4.ByteBusters.Kasalig_bAI.service.CourseService.Caller;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.service.CourseService.CourseRequest;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.service.CourseService.CourseView;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.service.CourseService.EnrolledStudent;
+import com.csit321G3G4.ByteBusters.Kasalig_bAI.service.CourseService.JoinRequest;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.service.TokenService;
 
 /**
@@ -28,6 +29,9 @@ import com.csit321G3G4.ByteBusters.Kasalig_bAI.service.TokenService;
  *   POST   /api/courses/{id}/enrollments                  { identifier }: enroll an existing account
  *   POST   /api/courses/{id}/students                     { fullName, email, program, password }: new account + enroll
  *   DELETE /api/courses/{id}/students/{studentId}         remove from the course
+ *   GET    /api/courses/requests                          students waiting for approval in my courses
+ *   POST   /api/courses/{id}/requests/{studentId}/approve enroll the student who asked to join
+ *   POST   /api/courses/{id}/requests/{studentId}/decline say no (the student may ask again)
  */
 @RestController
 @RequestMapping("/api/courses")
@@ -82,6 +86,23 @@ public class CourseController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void unenroll(@AuthenticationPrincipal Jwt jwt, @PathVariable int courseId, @PathVariable int studentId) {
         courseService.unenroll(courseId, studentId, caller(jwt));
+    }
+
+    @GetMapping("/requests")
+    public List<JoinRequest> pendingRequests(@AuthenticationPrincipal Jwt jwt) {
+        return courseService.pendingRequests(caller(jwt));
+    }
+
+    @PostMapping("/{courseId}/requests/{studentId}/approve")
+    public EnrolledStudent approveRequest(@AuthenticationPrincipal Jwt jwt, @PathVariable int courseId,
+            @PathVariable int studentId) {
+        return courseService.approveRequest(courseId, studentId, caller(jwt));
+    }
+
+    @PostMapping("/{courseId}/requests/{studentId}/decline")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void declineRequest(@AuthenticationPrincipal Jwt jwt, @PathVariable int courseId, @PathVariable int studentId) {
+        courseService.declineRequest(courseId, studentId, caller(jwt));
     }
 
     static Caller caller(Jwt jwt) {

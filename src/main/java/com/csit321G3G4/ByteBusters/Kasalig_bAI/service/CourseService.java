@@ -13,10 +13,12 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.entity.CourseEntity;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.entity.EnrollmentEntity;
+import com.csit321G3G4.ByteBusters.Kasalig_bAI.entity.EnrollmentRequestEntity;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.entity.StudentEntity;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.entity.TeacherEntity;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.CourseRepository;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.EnrollmentRepository;
+import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.EnrollmentRequestRepository;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.StudentRepository;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.TeacherRepository;
 
@@ -42,8 +44,17 @@ public class CourseService {
             Integer semester, Float units, boolean selfEnroll, int teacherId, String teacherName, long studentCount) {
     }
 
-    /** A course in a student's course list, and whether they are enrolled in it. */
-    public record OfferedCourse(CourseView course, boolean enrolled) {
+    /**
+     * A course in a student's course list. status: "enrolled", "pending" (asked to join, waiting
+     * for the teacher), "declined" (the teacher said no; they may ask again) or "none".
+     * enrolled is kept for older clients and equals status == "enrolled".
+     */
+    public record OfferedCourse(CourseView course, boolean enrolled, String status) {
+    }
+
+    /** A student waiting for the teacher to approve their request to join a course. */
+    public record JoinRequest(int courseId, int studentId, String fullName, String email, String program,
+            LocalDate requestedOn) {
     }
 
     /** A student enrolled in a course. */
@@ -63,6 +74,9 @@ public class CourseService {
 
     @Autowired
     private EnrollmentRepository enrollments;
+
+    @Autowired
+    private EnrollmentRequestRepository requests;
 
     @Autowired
     private StudentRepository students;
@@ -109,6 +123,7 @@ public class CourseService {
     public void deleteCourse(int courseId, Caller caller) {
         CourseEntity course = ownedCourse(courseId, caller);
         enrollments.deleteByCourseCourseId(courseId);
+        requests.deleteByCourseCourseId(courseId);
         courses.delete(course);
     }
 
@@ -151,41 +166,106 @@ public class CourseService {
         enrollments.findByStudentStudentIdAndCourseCourseId(studentId, courseId).ifPresent(enrollments::delete);
     }
 
-    /* ---------- Student self-enrollment ---------- */
+    /* ---------- Student join requests ---------- */
 
     /**
-     * For a student: every course open for self-enrollment, plus any course they are already in
-     * (even a closed one, so they can still see it), each marked enrolled or not.
+     * For a student: every course open to join requests, plus any course they are in or have asked
+     * to join (even a closed one, so they can still see it), each with the student's status.
      */
     @Transactional(readOnly = true)
     public List<OfferedCourse> offeredTo(int studentId) {
         List<EnrollmentEntity> mine = enrollments.findByStudentStudentId(studentId);
-        Set<Integer> mineIds = mine.stream().map(e -> e.getCourse().getCourseId()).collect(Collectors.toSet());
+        List<EnrollmentRequestEntity> asked = requests.findByStudentStudentId(studentId);
+        Set<Integer> enrolledIds = mine.stream().map(e -> e.getCourse().getCourseId()).collect(Collectors.toSet());
+        Map<Integer, String> requestStatus = new LinkedHashMap<>();
+        asked.forEach(r -> requestStatus.put(r.getCourse().getCourseId(), r.isPending() ? "pending" : "declined"));
+
         Map<Integer, CourseEntity> all = new LinkedHashMap<>();
         courses.findOpenForSelfEnroll().forEach(c -> all.put(c.getCourseId(), c));
         mine.forEach(e -> all.putIfAbsent(e.getCourse().getCourseId(), e.getCourse()));
-        return all.values().stream().map(c -> new OfferedCourse(view(c), mineIds.contains(c.getCourseId()))).toList();
+        asked.forEach(r -> all.putIfAbsent(r.getCourse().getCourseId(), r.getCourse()));
+        return all.values().stream().map(c -> {
+            String status = enrolledIds.contains(c.getCourseId()) ? "enrolled"
+                    : requestStatus.getOrDefault(c.getCourseId(), "none");
+            return new OfferedCourse(view(c), "enrolled".equals(status), status);
+        }).toList();
     }
 
-    /** A student enrolls themselves in a course that is open for self-enrollment. */
+    /**
+     * A student asks to join a course. They are enrolled only when the teacher approves. Asking
+     * again after a decline reopens the same request.
+     */
     @Transactional
-    public OfferedCourse selfEnroll(int courseId, int studentId) {
+    public OfferedCourse requestToJoin(int courseId, int studentId) {
         CourseEntity course = courses.findById(courseId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Course not found"));
         if (!course.isOpenForSelfEnroll()) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                    "This class is not open for self-enrollment. Ask your teacher to add you.");
+                    "This class is not accepting join requests. Ask your teacher to add you.");
+        }
+        if (enrollments.existsByStudentStudentIdAndCourseCourseId(studentId, courseId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "You are already enrolled in " + course.getTitle() + ".");
         }
         StudentEntity student = students.findById(studentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Student not found"));
-        enroll(course, student);
-        return new OfferedCourse(view(course), true);
+        EnrollmentRequestEntity request = requests.findByStudentStudentIdAndCourseCourseId(studentId, courseId)
+                .orElseGet(() -> new EnrollmentRequestEntity(student, course, LocalDate.now()));
+        if (request.getRequestId() != 0 && request.isPending()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "You already asked to join " + course.getTitle() + ". Wait for your teacher to approve it.");
+        }
+        request.setStatus(EnrollmentRequestEntity.PENDING);
+        request.setRequestedOn(LocalDate.now());
+        requests.save(request);
+        return new OfferedCourse(view(course), false, "pending");
     }
 
-    /** A student drops a course they are enrolled in. Their account and results stay. */
+    /**
+     * A student leaves a course: drops it if enrolled, or cancels their request if they asked to
+     * join. Their account and results stay.
+     */
     @Transactional
-    public void selfDrop(int courseId, int studentId) {
+    public void leave(int courseId, int studentId) {
         enrollments.findByStudentStudentIdAndCourseCourseId(studentId, courseId).ifPresent(enrollments::delete);
+        requests.findByStudentStudentIdAndCourseCourseId(studentId, courseId).ifPresent(requests::delete);
+    }
+
+    /** Requests waiting for approval in the caller's courses (admins: all), oldest first. */
+    @Transactional(readOnly = true)
+    public List<JoinRequest> pendingRequests(Caller caller) {
+        List<EnrollmentRequestEntity> list = caller.isAdmin()
+                ? requests.findByStatusOrderByRequestedOnAscRequestIdAsc(EnrollmentRequestEntity.PENDING)
+                : requests.findByCourseTeacherTeacherIdAndStatusOrderByRequestedOnAscRequestIdAsc(caller.id(),
+                        EnrollmentRequestEntity.PENDING);
+        return list.stream().map(r -> {
+            StudentEntity s = r.getStudent();
+            return new JoinRequest(r.getCourse().getCourseId(), s.getStudentId(), s.getFullName(), s.getEmail(),
+                    s.getProgram(), r.getRequestedOn());
+        }).toList();
+    }
+
+    /** The teacher approves a request: the student is enrolled and the request is removed. */
+    @Transactional
+    public EnrolledStudent approveRequest(int courseId, int studentId, Caller caller) {
+        CourseEntity course = ownedCourse(courseId, caller);
+        EnrollmentRequestEntity request = pendingRequest(courseId, studentId);
+        return enroll(course, request.getStudent());
+    }
+
+    /** The teacher declines a request. The student sees it was declined and may ask again. */
+    @Transactional
+    public void declineRequest(int courseId, int studentId, Caller caller) {
+        ownedCourse(courseId, caller);
+        EnrollmentRequestEntity request = pendingRequest(courseId, studentId);
+        request.setStatus(EnrollmentRequestEntity.DECLINED);
+        requests.save(request);
+    }
+
+    private EnrollmentRequestEntity pendingRequest(int courseId, int studentId) {
+        return requests.findByStudentStudentIdAndCourseCourseId(studentId, courseId)
+                .filter(EnrollmentRequestEntity::isPending)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "This request is no longer waiting. The student may have cancelled it."));
     }
 
     /** The courses a student is enrolled in. */
@@ -224,11 +304,14 @@ public class CourseService {
 
     /* ---------- Helpers ---------- */
 
+    /** Enrolls the student, and clears any join request they had for the course. */
     private EnrolledStudent enroll(CourseEntity course, StudentEntity student) {
         if (enrollments.existsByStudentStudentIdAndCourseCourseId(student.getStudentId(), course.getCourseId())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     student.getFullName() + " is already enrolled in " + course.getTitle() + ".");
         }
+        requests.findByStudentStudentIdAndCourseCourseId(student.getStudentId(), course.getCourseId())
+                .ifPresent(requests::delete);
         return enrolled(enrollments.save(new EnrollmentEntity(student, course, LocalDate.now())));
     }
 
