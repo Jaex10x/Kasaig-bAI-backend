@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.server.ResponseStatusException;
 import jakarta.persistence.EntityNotFoundException;
 
@@ -28,6 +29,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler({ NoSuchElementException.class, EntityNotFoundException.class })
     public ResponseEntity<Map<String, String>> handleNotFound(RuntimeException ex) {
         return error(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    /** An upload over spring.servlet.multipart.max-file-size, rejected before any controller runs. */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, String>> handleTooLarge(MaxUploadSizeExceededException ex) {
+        return error(HttpStatus.CONTENT_TOO_LARGE, "That file is too large. Upload a PDF of 20 MB or less.");
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

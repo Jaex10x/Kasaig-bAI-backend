@@ -50,6 +50,12 @@ public class AdminBootstrap implements ApplicationRunner {
         if (admins.existsByEmailIgnoreCase(email)) {
             return;
         }
+        String problem = PasswordHasher.problemWith(password);
+        if (problem != null) {
+            // Refuse a weak admin password, but keep the app running so the cause is easy to see.
+            log.error("ADMIN_PASSWORD is too weak, so admin account {} was not created: {}", email, problem);
+            return;
+        }
         AdminEntity admin = new AdminEntity(fullName, email);
         admin.setPasswordHash(passwordHasher.hash(password));
         admins.save(admin);

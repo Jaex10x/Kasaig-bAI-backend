@@ -20,12 +20,14 @@ import com.csit321G3G4.ByteBusters.Kasalig_bAI.entity.StudentEntity;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.entity.StudentLearningStateEntity;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.ClassRecordRepository;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.QuizAttemptRepository;
+import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.ResourceFileRepository;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.StudentLearningStateRepository;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.StudentRepository;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
-import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.ObjectNode; //kani
+
 
 /**
  * Stores what the learning pages produce, so a student's progress follows them to any device and
@@ -69,6 +71,9 @@ public class LearningDataService {
 
     @Autowired
     private StudentRepository students;
+
+    @Autowired
+    private ResourceFileRepository resourceFiles;
 
     /* ============================== STUDENT ============================== */
 
@@ -301,6 +306,19 @@ public class LearningDataService {
         } else {
             body.put("id", clientId);
         }
+        if (kind == ClassRecordKind.RESOURCE) {
+            // What a resource says about its uploaded PDF always comes from the stored file, so a
+            // record can never point at a file it does not have.
+            body.remove("file");
+            ResourceFileRepository.InfoView f = resourceFiles.findInfoByResourceId(clientId).orElse(null);
+            if (f != null) {
+                ObjectNode file = body.putObject("file");
+                file.put("name", f.getFileName());
+                file.put("size", f.getSizeBytes());
+                file.put("pages", f.getPageCount());
+                file.put("readable", f.isReadable());
+            }
+        }
         if (kind == ClassRecordKind.QUIZ && !body.path("questions").isArray()) {
             throw bad("A quiz must have a questions list.");
         }
@@ -348,13 +366,18 @@ public class LearningDataService {
         if (kind == ClassRecordKind.SETTING) {
             throw bad("That record cannot be changed.");
         }
-        records.findByKindAndClientId(kind, clientId(rawClientId, "id")).ifPresent(r -> {
+        String clientId = clientId(rawClientId, "id");
+        records.findByKindAndClientId(kind, clientId).ifPresent(r -> {
             if (kind == ClassRecordKind.QUIZ && "teacher".equals(authorRole) && "teacher".equals(r.getAuthorRole())
                     && r.getAuthorId() != null && r.getAuthorId() != authorId) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "That quiz belongs to another teacher.");
             }
             records.delete(r);
         });
+        // A resource's uploaded PDF goes with it.
+        if (kind == ClassRecordKind.RESOURCE) {
+            resourceFiles.deleteByResourceId(clientId);
+        }
     }
 
     /* ============================== ROSTER ============================== */
