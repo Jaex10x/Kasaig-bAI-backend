@@ -7,6 +7,8 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
@@ -27,6 +29,9 @@ import tools.jackson.databind.node.ObjectNode;
  * Failures never leak details to the browser: 503 when no key is set, 429 past a student's
  * hourly limit, 502 for anything Gemini does wrong. The callers' frontends fall back to their
  * non-AI behaviour on any of these.
+ *
+ * When the main model is out of quota or overloaded, the request goes once to the fallback model
+ * (app.ai.fallback-model, a lighter model with its own quota), so students still get an answer.
  */
 @Component
 public class GeminiClient {
@@ -40,6 +45,7 @@ public class GeminiClient {
     private final ObjectMapper json;
     private final String apiKey;
     private final String model;
+    private final String fallbackModel;
     private final Duration timeout;
     private final HttpClient http;
     private final Map<String, Deque<Long>> recentCalls = new ConcurrentHashMap<>();
@@ -47,12 +53,16 @@ public class GeminiClient {
     public GeminiClient(ObjectMapper json,
             @Value("${app.ai.api-key:}") String apiKey,
             @Value("${app.ai.model:gemini-4-hydrogen}") String model,
+            @Value("${app.ai.fallback-model:gemini-flash-lite-latest}") String fallbackModel,
             @Value("${app.ai.timeout:25s}") Duration timeout) {
         this.json = json;
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.model = model.trim();
+        String fallback = fallbackModel == null ? "" : fallbackModel.trim();
+        this.fallbackModel = fallback.equals(this.model) ? "" : fallback;
         this.timeout = timeout;
-        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        // HTTP/1.1: a long wait (a study guide reading web pages) was dropped mid-answer over HTTP/2 in testing.
+        this.http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(10)).build();
     }
 
     public String model() {
@@ -97,49 +107,121 @@ public class GeminiClient {
 
     /** Sends one request and returns the JSON object Gemini answered with (shaped by schema). */
     public JsonNode generateJson(String system, String userText, ObjectNode schema, double temperature) {
+        return call(system, userText, schema, temperature, timeout, false).json();
+    }
+
+    /**
+     * Same, with a longer wait for a long answer (a study guide). Never shorter than the
+     * configured timeout.
+     */
+    public JsonNode generateJson(String system, String userText, ObjectNode schema, double temperature, Duration wait) {
+        return call(system, userText, schema, temperature, wait, false).json();
+    }
+
+    /**
+     * Same, but Gemini may open the web pages whose URLs are written in userText (Gemini's URL
+     * context tool: Google fetches the pages, not this server). The answer says which pages it
+     * could read. Throws {@link Rejected} when Gemini refuses the request itself (for example a
+     * model without the tool), so the caller can retry without web pages.
+     */
+    public UrlAnswer generateJsonReadingUrls(String system, String userText, ObjectNode schema, double temperature,
+            Duration wait) {
+        return call(system, userText, schema, temperature, wait, true);
+    }
+
+    /** json: Gemini's answer. urls: each page Gemini tried to open, and whether it could read it. */
+    public record UrlAnswer(JsonNode json, Map<String, Boolean> urls) {
+    }
+
+    /** Gemini refused the request as invalid (4xx other than 429); retrying it unchanged fails too. */
+    public static class Rejected extends ResponseStatusException {
+        public Rejected() {
+            super(HttpStatus.BAD_GATEWAY, "Kasalig AI is unavailable right now.");
+        }
+    }
+
+    private UrlAnswer call(String system, String userText, ObjectNode schema, double temperature, Duration wait,
+            boolean readUrls) {
         requireConfigured();
+        Duration requestTimeout = wait != null && wait.compareTo(timeout) > 0 ? wait : timeout;
         ObjectNode req = json.createObjectNode();
         req.putObject("systemInstruction").putArray("parts").addObject().put("text", system);
         ObjectNode content = req.putArray("contents").addObject();
         content.put("role", "user");
         content.putArray("parts").addObject().put("text", userText);
+        if (readUrls) {
+            req.putArray("tools").addObject().putObject("url_context");
+        }
         ObjectNode config = req.putObject("generationConfig");
         config.put("temperature", temperature);
         config.put("responseMimeType", "application/json");
         config.set("responseSchema", schema);
 
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"))
-                .timeout(timeout)
-                .header("Content-Type", "application/json")
-                .header("x-goog-api-key", apiKey)
-                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(req)))
-                .build();
+        String body = json.writeValueAsString(req);
+        List<String> models = fallbackModel.isEmpty() ? List.of(model) : List.of(model, fallbackModel);
         try {
-            HttpResponse<String> res = http.send(request, HttpResponse.BodyHandlers.ofString());
-            // "High demand" and server errors are usually gone a moment later: try once more.
-            if (res.statusCode() == 503 || res.statusCode() == 500) {
-                log.info("Gemini returned {}; retrying once.", res.statusCode());
-                Thread.sleep(1500);
-                res = http.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> res = null;
+            for (int i = 0; i < models.size(); i++) {
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create("https://generativelanguage.googleapis.com/v1beta/models/" + models.get(i)
+                                + ":generateContent"))
+                        .timeout(requestTimeout)
+                        .header("Content-Type", "application/json")
+                        .header("x-goog-api-key", apiKey)
+                        .POST(HttpRequest.BodyPublishers.ofString(body))
+                        .build();
+                try {
+                    res = http.send(request, HttpResponse.BodyHandlers.ofString());
+                    // "High demand" and server errors are usually gone a moment later: try once more.
+                    if (res.statusCode() == 503 || res.statusCode() == 500) {
+                        log.info("Gemini {} returned {}; retrying once.", models.get(i), res.statusCode());
+                        Thread.sleep(1500);
+                        res = http.send(request, HttpResponse.BodyHandlers.ofString());
+                    }
+                } catch (java.io.IOException ex) {
+                    // A timeout or dropped connection: the fallback model may still answer.
+                    if (i == models.size() - 1) {
+                        throw ex;
+                    }
+                    log.warn("Gemini {} failed ({}); trying {}.", models.get(i), ex.toString(), models.get(i + 1));
+                    continue;
+                }
+                boolean busy = res.statusCode() == 429 || res.statusCode() >= 500;
+                if (!busy || i == models.size() - 1) {
+                    break;
+                }
+                log.warn("Gemini {} returned {}; trying {}.", models.get(i), res.statusCode(), models.get(i + 1));
             }
             if (res.statusCode() == 429) {
                 // The key's quota (the free tier allows only a few requests a minute). Retrying now would fail too.
                 log.warn("Gemini quota exceeded: {}", abbreviate(res.body(), 300));
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Kasalig AI is busy right now. Try again in a minute.");
             }
+            if (res.statusCode() >= 400 && res.statusCode() < 500) {
+                log.warn("Gemini refused the request ({}): {}", res.statusCode(), abbreviate(res.body(), 500));
+                throw new Rejected();
+            }
             if (res.statusCode() != 200) {
                 log.warn("Gemini returned {}: {}", res.statusCode(), abbreviate(res.body(), 500));
                 throw unavailable();
             }
+            JsonNode candidate = json.readTree(res.body()).path("candidates").path(0);
             StringBuilder text = new StringBuilder();
-            json.readTree(res.body()).path("candidates").path(0).path("content").path("parts")
-                    .forEach(p -> text.append(p.path("text").asString("")));
+            candidate.path("content").path("parts").forEach(p -> {
+                // Skip the model's thinking; keep only the answer.
+                if (!p.path("thought").asBoolean(false)) {
+                    text.append(p.path("text").asString(""));
+                }
+            });
             if (text.isEmpty()) {
                 log.warn("Gemini returned no text: {}", abbreviate(res.body(), 500));
                 throw unavailable();
             }
-            return json.readTree(text.toString());
+            Map<String, Boolean> urls = new LinkedHashMap<>();
+            candidate.path("urlContextMetadata").path("urlMetadata").forEach(u -> urls.put(
+                    u.path("retrievedUrl").asString(""),
+                    "URL_RETRIEVAL_STATUS_SUCCESS".equals(u.path("urlRetrievalStatus").asString(""))));
+            return new UrlAnswer(json.readTree(stripFences(text.toString())), urls);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw unavailable();
@@ -149,6 +231,19 @@ public class GeminiClient {
             log.warn("Gemini call failed: {}", ex.toString());
             throw unavailable();
         }
+    }
+
+    /** With tools on, Gemini sometimes wraps the JSON in a ```json fence. */
+    private static String stripFences(String text) {
+        String t = text.strip();
+        if (t.startsWith("```")) {
+            t = t.substring(t.indexOf('\n') + 1);
+            int end = t.lastIndexOf("```");
+            if (end >= 0) {
+                t = t.substring(0, end);
+            }
+        }
+        return t.strip();
     }
 
     /* ---------- Schema helpers (Gemini's OpenAPI subset) ---------- */
