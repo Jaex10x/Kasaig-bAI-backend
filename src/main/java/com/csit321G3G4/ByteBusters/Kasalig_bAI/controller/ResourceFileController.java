@@ -12,17 +12,16 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
-import com.csit321G3G4.ByteBusters.Kasalig_bAI.entity.ResourceFileEntity;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.service.ResourceFileService;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.service.TokenService;
 import tools.jackson.databind.JsonNode;
 
 /**
- * PDFs in the resource library (ResourceFileService).
+ * Uploaded files in the resource library: PDF, Word, PowerPoint or text (ResourceFileService).
  *
  *   POST /api/learning/resources              multipart: file, title, topicId, competencyId?, note?
  *                                             -> the new resource record   (teachers, admins)
- *   GET  /api/learning/resources/{id}/file    the PDF itself                (anyone signed in)
+ *   GET  /api/learning/resources/{id}/file    the file itself               (anyone signed in)
  *
  * Deleting goes through DELETE /api/learning/class/resources/{id}, which removes the file too.
  * The file is sent with the login token (fetch), never through a public link.
@@ -44,14 +43,16 @@ public class ResourceFileController {
 
     @GetMapping("/{resourceId}/file")
     public ResponseEntity<byte[]> file(@PathVariable String resourceId) {
-        ResourceFileEntity f = resources.file(resourceId);
+        ResourceFileService.StoredFile f = resources.file(resourceId);
+        // PDFs and text show in the browser; Word and PowerPoint files are downloaded.
+        ContentDisposition.Builder disposition = f.viewable() ? ContentDisposition.inline() : ContentDisposition.attachment();
         return ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_PDF)
-                .contentLength(f.getData().length)
+                .contentType(MediaType.parseMediaType(f.contentType()))
+                .contentLength(f.data().length)
                 .header(HttpHeaders.CONTENT_DISPOSITION,
-                        ContentDisposition.inline().filename(f.getFileName(), StandardCharsets.UTF_8).build().toString())
+                        disposition.filename(f.fileName(), StandardCharsets.UTF_8).build().toString())
                 .header("X-Content-Type-Options", "nosniff")
                 .cacheControl(CacheControl.noStore())
-                .body(f.getData());
+                .body(f.data());
     }
 }

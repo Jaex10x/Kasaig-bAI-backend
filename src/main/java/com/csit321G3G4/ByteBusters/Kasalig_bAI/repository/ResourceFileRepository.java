@@ -26,6 +26,8 @@ public interface ResourceFileRepository extends JpaRepository<ResourceFileEntity
     interface InfoView {
         String getFileName();
 
+        String getContentType();
+
         long getSizeBytes();
 
         int getPageCount();
@@ -35,7 +37,7 @@ public interface ResourceFileRepository extends JpaRepository<ResourceFileEntity
 
     Optional<ResourceFileEntity> findByResourceId(String resourceId);
 
-    @Query("select f.fileName as fileName, f.sizeBytes as sizeBytes, f.pageCount as pageCount, "
+    @Query("select f.fileName as fileName, f.contentType as contentType, f.sizeBytes as sizeBytes, f.pageCount as pageCount, "
             + "f.readable as readable from ResourceFileEntity f where f.resourceId = :id")
     Optional<InfoView> findInfoByResourceId(@Param("id") String resourceId);
 

@@ -65,7 +65,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/enroll/**").hasRole("STUDENT")
                 // AI gap analysis (AiController); students ask about their own quiz results.
                 .requestMatchers("/api/ai/**").hasRole("STUDENT")
-                // Uploading PDFs to the resource library (ResourceFileController); any signed-in
+                // Uploading files to the resource library (ResourceFileController); any signed-in
                 // user may open one (GET), so students can read what their teacher shared.
                 .requestMatchers(HttpMethod.POST, "/api/learning/resources").hasAnyRole("TEACHER", "ADMIN")
                 .requestMatchers(HttpMethod.PUT, "/api/learning/class/**").hasAnyRole("TEACHER", "ADMIN")

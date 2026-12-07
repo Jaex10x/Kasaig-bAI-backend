@@ -20,6 +20,7 @@ import com.csit321G3G4.ByteBusters.Kasalig_bAI.entity.StudentEntity;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.entity.StudentLearningStateEntity;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.ClassRecordRepository;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.QuizAttemptRepository;
+import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.ResourceFileChunkRepository;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.ResourceFileRepository;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.StudentLearningStateRepository;
 import com.csit321G3G4.ByteBusters.Kasalig_bAI.repository.StudentRepository;
@@ -74,6 +75,9 @@ public class LearningDataService {
 
     @Autowired
     private ResourceFileRepository resourceFiles;
+
+    @Autowired
+    private ResourceFileChunkRepository resourceFileChunks;
 
     /* ============================== STUDENT ============================== */
 
@@ -314,6 +318,10 @@ public class LearningDataService {
             if (f != null) {
                 ObjectNode file = body.putObject("file");
                 file.put("name", f.getFileName());
+                DocumentReader.Format format = DocumentReader.Format.ofContentType(f.getContentType());
+                file.put("format", format.label);
+                file.put("contentType", format.contentType);
+                file.put("viewable", format.viewable);
                 file.put("size", f.getSizeBytes());
                 file.put("pages", f.getPageCount());
                 file.put("readable", f.isReadable());
@@ -374,8 +382,9 @@ public class LearningDataService {
             }
             records.delete(r);
         });
-        // A resource's uploaded PDF goes with it.
+        // A resource's uploaded file (and its saved pieces) goes with it.
         if (kind == ClassRecordKind.RESOURCE) {
+            resourceFileChunks.deleteByResourceId(clientId);
             resourceFiles.deleteByResourceId(clientId);
         }
     }

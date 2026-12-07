@@ -4,11 +4,14 @@ import java.time.LocalDateTime;
 import jakarta.persistence.*;
 
 /**
- * A PDF a teacher uploaded to the resource library. The resource itself (title, topic, note) is
- * a RESOURCE ClassRecordEntity with the same id (resourceId); this holds the file and the text
- * read from it, which Kasalig AI uses to recommend the material and to write study guides.
+ * A file (PDF, Word, PowerPoint or text) a teacher uploaded to the resource library. The resource
+ * itself (title, topic, note) is a RESOURCE ClassRecordEntity with the same id (resourceId); this
+ * holds what is known about the file. The file and the text read from it, which Kasalig AI uses to
+ * recommend the material and to write study guides, are saved in pieces (ResourceFileChunkEntity)
+ * so no single row comes near MySQL's max_allowed_packet.
  *
- * text keeps the pages apart with a form feed (\f), so a page number can be worked out again.
+ * data and text are only filled for files uploaded before the pieces existed (new rows keep them
+ * empty); ResourceFileService reads those as a fallback. text keeps the pages apart with \f.
  */
 @Entity
 @Table(name = "resource_file")
@@ -35,11 +38,12 @@ public class ResourceFileEntity {
     /** Whether any text could be read (false for a scanned PDF): the AI can only use readable ones. */
     private boolean readable;
 
+    /** Legacy: the whole file, for uploads saved before ResourceFileChunkEntity. Empty for new ones. */
     @Lob
     @Column(nullable = false, columnDefinition = "LONGBLOB")
     private byte[] data;
 
-    /** The text of every page, pages separated by \f; empty for a scanned PDF without text. */
+    /** Legacy: the text of every page (pages separated by \f), for uploads saved before the pieces. */
     @Column(nullable = false, columnDefinition = "LONGTEXT")
     private String text;
 
